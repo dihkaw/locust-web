@@ -148,7 +148,7 @@ def gemini(cfg, sm):
             "titik_jenuh": sm["knee"], "generator_beban": sm["gen"], "pengecekan_awal_target": sm["pre"],
             "riwayat_ringkas": hist}
     prompt = ("Kamu performance engineer/SRE senior. Analisis hasil uji beban (Locust) berikut dan tulis laporan dalam Bahasa Indonesia, "
-              "format Markdown dengan judul `##`, tanpa tabel.\nBagian wajib: Ringkasan; Diagnosis bottleneck; Rekomendasi perangkat keras "
+              "format Markdown sederhana: judul `##`/`###`, bullet `-` (maksimal 2 tingkat), tebal `**teks**`, dan blok kode berpagar. JANGAN pakai garis `---`, teks miring `*teks*`, atau tabel.\nBagian wajib: Ringkasan; Diagnosis bottleneck; Rekomendasi perangkat keras "
               "(CPU, RAM, disk, jaringan, dengan angka upgrade konkret bila spesifikasi diketahui); Rekomendasi perangkat lunak (cache web server, "
               "kompresi, keep-alive, worker/pool, database, CDN, kode aplikasi, dengan contoh konfigurasi singkat bila relevan); Langkah berikutnya "
               "berurutan prioritas; Tes lanjutan yang disarankan.\nAturan: bedakan jelas 'Fakta dari data' dan 'Dugaan'. Jangan menebak stack "
@@ -176,28 +176,59 @@ def gemini(cfg, sm):
 
 # ---------- laporan ----------
 def md(t):
-    out, ul, code = [], False, False
-    inl = lambda s: re.sub(r"`(.+?)`", r"<code>\1</code>", re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s))
+    out, stack, code, tbl = [], [], False, []
+
+    def inl(s):
+        s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+        s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
+        return re.sub(r"(?<![*\w])\*(?=\S)([^*]+?)(?<=\S)\*(?![*\w])", r"<i>\1</i>", s)
+
+    def close_lists(to=-1):
+        while stack and stack[-1][0] > to:
+            out.append(f"</{stack.pop()[1]}>")
+
+    def flush_tbl():
+        nonlocal tbl
+        rows = [[c.strip() for c in r.strip().strip("|").split("|")] for r in tbl
+                if not re.match(r"^\s*\|?[\s:|-]+\|?\s*$", r)]
+        if rows:
+            body = "".join("<tr>" + "".join(f"<{'th' if i == 0 else 'td'}>{inl(html.escape(c))}</{'th' if i == 0 else 'td'}>" for c in r) + "</tr>"
+                           for i, r in enumerate(rows))
+            out.append(f"<div class=sc><table>{body}</table></div>")
+        tbl = []
+
     for ln in t.splitlines():
         if ln.strip().startswith("```"):
-            if ul: out.append("</ul>"); ul = False
+            close_lists(); flush_tbl()
             out.append("</pre>" if code else "<pre>"); code = not code
             continue
-        e = html.escape(ln)
         if code:
-            out.append(e); continue
+            out.append(html.escape(ln)); continue
+        if ln.strip().startswith("|"):
+            tbl.append(ln); continue
+        flush_tbl()
+        if re.match(r"^\s*([-*_])(\s*\1){2,}\s*$", ln):
+            close_lists(); out.append("<hr>"); continue
+        e = html.escape(ln)
         m = re.match(r"\s*(#{1,4})\s+(.*)", e)
         if m:
-            if ul: out.append("</ul>"); ul = False
-            n = min(len(m.group(1)) + 1, 4); out.append(f"<h{n}>{inl(m.group(2))}</h{n}>"); continue
-        m = re.match(r"\s*([-*]|\d+\.)\s+(.*)", e)
+            close_lists(); n = min(len(m.group(1)) + 1, 4)
+            out.append(f"<h{n}>{inl(m.group(2).strip('# '))}</h{n}>"); continue
+        m = re.match(r"(\s*)([-*\u2022]|\d+[.)])\s+(.*)", e)
         if m:
-            if not ul: out.append("<ul>"); ul = True
-            out.append(f"<li>{inl(m.group(2))}</li>"); continue
-        if ul: out.append("</ul>"); ul = False
-        if e.strip(): out.append(f"<p>{inl(e)}</p>")
-    if ul: out.append("</ul>")
-    if code: out.append("</pre>")
+            ind = len(m.group(1).replace("\t", "    ")); tag = "ol" if m.group(2)[0].isdigit() else "ul"
+            close_lists(ind)
+            if stack and stack[-1][0] == ind and stack[-1][1] != tag:
+                out.append(f"</{stack.pop()[1]}>")
+            if not stack or stack[-1][0] < ind:
+                stack.append((ind, tag)); out.append(f"<{tag}>")
+            out.append(f"<li>{inl(m.group(3))}</li>"); continue
+        if not e.strip():
+            continue
+        close_lists(); out.append(f"<p>{inl(e)}</p>")
+    close_lists(); flush_tbl()
+    if code:
+        out.append("</pre>")
     return "\n".join(out)
 
 
@@ -224,7 +255,7 @@ CSS = """body{margin:0;background:#e8eef0;color:#10222b;font:15px/1.6 system-ui,
 h1{margin:0 0 4px;font-size:26px}h2{margin:28px 0 10px;font-size:19px}h3{margin:18px 0 6px;font-size:16px}.card{background:#fff;border:1px solid #c9d5da;border-radius:10px;padding:18px;margin-top:14px}
 .m{color:#5b6f78;font-size:13px;margin:4px 0}.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.t{background:#fff;border:1px solid #c9d5da;border-radius:8px;padding:10px 12px}
 .t b{display:block;font-size:22px}.badge{display:inline-block;color:#fff;border-radius:99px;padding:3px 14px;font-weight:700}table{border-collapse:collapse;width:100%;font-size:13px}
-th,td{text-align:right;padding:6px 8px;border-bottom:1px solid #e1e8eb}th:first-child,td:first-child{text-align:left;word-break:break-all}.sc{overflow-x:auto}code,pre{background:#eef3f4;border-radius:4px;font-size:13px}code{padding:1px 4px}pre{padding:10px;overflow-x:auto}"""
+th,td{text-align:right;padding:6px 8px;border-bottom:1px solid #e1e8eb}th:first-child,td:first-child{text-align:left;word-break:break-all}.sc{overflow-x:auto}code,pre{background:#eef3f4;border-radius:4px;font-size:13px}code{padding:1px 4px}pre{padding:10px;overflow-x:auto}hr{border:0;border-top:1px solid #d5dfe3;margin:18px 0}ul,ol{padding-left:22px;margin:6px 0}li{margin:3px 0}.card p{margin:8px 0}"""
 
 
 def report_html(cfg, sm, ai, rules):

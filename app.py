@@ -253,7 +253,7 @@ def run_test(cfg):
                    LT_WAIT_MAX=str(cfg["wait_max"]), LT_HEADERS=json.dumps(cfg["headers"]), LT_BODY=cfg["body"], LT_TIMEOUT=str(cfg["timeout"]))
         cmd = [sys.executable, "-m", "locust", "-f", os.path.join(BASE, "locustfile.py"), "--headless", "--host", cfg["host"],
                "-u", str(cfg["users"]), "-r", str(cfg["spawn"]), "-t", f"{cfg['duration']}s", "--csv", os.path.join(d, "stats"),
-               "--csv-full-history", "--html", os.path.join(d, "locust.html"), "--only-summary"]
+               "--csv-full-history", "--html", os.path.join(d, "locust.html")]
         procs = 1 if cfg["users"] < 200 else min(os.cpu_count() or 1, 4)
         if procs > 1:
             cmd += ["--processes", str(procs)]
@@ -395,7 +395,8 @@ def status():
     d, cfg, now = S["dir"], S["cfg"] or {}, time.time()
     return jsonify(state=S["state"], msg=S["msg"], elapsed=round(now - S["t0"]) if S["state"] == "running" else 0,
                    duration=cfg.get("duration", 0), agg=read_agg(d) if d else None, hist=read_hist(d)[-400:] if d else [],
-                   stop_reason=S["stop_reason"], verdict=S["verdict"], ai=S["ai_used"], gemini=bool(GEMINI_KEY), log=S.get("log", ""),
+                   stop_reason=S["stop_reason"], verdict=S["verdict"], ai=S["ai_used"], gemini=bool(GEMINI_KEY),
+                   log=S.get("log", "") or (open(os.path.join(d, "locust.log"), errors="replace").read()[-1800:] if d and S["state"] == "running" and os.path.exists(os.path.join(d, "locust.log")) else ""),
                    idle_left=max(0, round(IDLE_MIN * 60 - (now - S["last"]))), uptime_left=max(0, round(MAX_UPTIME_MIN * 60 - (now - START))),
                    max_users=MAX_USERS, max_seconds=MAX_SECONDS)
 
@@ -499,7 +500,7 @@ let h=`<h2>${title}${s.verdict?` — ${s.verdict}`:''}</h2><p class="mut">${s.st
 if(s.state!='error'){h+=`<div class="bar" aria-hidden="true"><i style="width:${pct}%"></i></div><div class="tiles"><div class="tile"><span class="mut">User aktif</span><b>${fx((s.hist[s.hist.length-1]||{}).users)}</b></div><div class="tile"><span class="mut">Request/detik</span><b>${fx(a.rps,1)}</b></div><div class="tile"><span class="mut">p95 (ms)</span><b>${fx(a.p95)}</b></div><div class="tile"><span class="mut">Gagal</span><b>${fx(a.fail_pct,2)}%</b></div></div>${chart(s.hist)}`}
 if(s.state=='running')h+='<div class="acts"><button id="stp">Hentikan tes</button></div>';
 if(s.state=='done')h+=`<div class="acts"><a href="/api/report"><button>Unduh laporan (.html)</button></a><a href="/api/zip"><button>Unduh data mentah (.zip)</button></a><button id="pv">Pratinjau laporan</button></div><p class="mut">${s.ai?'Laporan memuat analisis Gemini.':'Laporan memuat temuan otomatis berbasis aturan.'}</p><div id="pvbox"></div>`;
-st.innerHTML=h;if(s.state=='error'&&s.log){const pr=document.createElement('pre');pr.style.cssText='white-space:pre-wrap;word-break:break-all;background:#eef3f4;padding:12px;border-radius:6px;font-size:12px;max-height:340px;overflow:auto';pr.textContent=s.log;st.appendChild(pr)}const b=$('#stp');if(b)b.onclick=()=>api('/api/stop',{method:'POST'});const p=$('#pv');if(p)p.onclick=()=>{$('#pvbox').innerHTML='<iframe src="/api/preview" title="Pratinjau laporan"></iframe>'}}
+st.innerHTML=h;if((s.state=='error'||s.state=='running')&&s.log){const pr=document.createElement('pre');pr.style.cssText='white-space:pre-wrap;word-break:break-all;background:#eef3f4;padding:12px;border-radius:6px;font-size:12px;max-height:340px;overflow:auto';pr.textContent=s.log;st.appendChild(pr)}const b=$('#stp');if(b)b.onclick=()=>api('/api/stop',{method:'POST'});const p=$('#pv');if(p)p.onclick=()=>{$('#pvbox').innerHTML='<iframe src="/api/preview" title="Pratinjau laporan"></iframe>'}}
 async function tick(){render(await api('/api/status'))}
 let busyPrev=false;setInterval(async()=>{const s=await api('/api/status');if(!s.state)return;const same=s.state==last.state&&s.state=='done'&&!busyPrev;busyPrev=false;if(!same)render(s)},2000);tick();
 </script></html>"""

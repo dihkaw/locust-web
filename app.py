@@ -247,7 +247,7 @@ def run_test(cfg):
     try:
         d = os.path.join(OUT, datetime.now().strftime("%Y%m%d-%H%M%S"))
         os.makedirs(d)
-        S.update(dir=d, res=[], stop_reason=None, verdict=None, ai_used=False, msg="Memeriksa target…")
+        S.update(dir=d, res=[], stop_reason=None, verdict=None, ai_used=False, log="", msg="Memeriksa target…")
         pre = preflight(cfg["host"], cfg["paths"][0], cfg["headers"])
         env = dict(os.environ, LT_PATHS=json.dumps(cfg["paths"]), LT_METHOD=cfg["method"], LT_WAIT_MIN=str(cfg["wait_min"]),
                    LT_WAIT_MAX=str(cfg["wait_max"]), LT_HEADERS=json.dumps(cfg["headers"]), LT_BODY=cfg["body"], LT_TIMEOUT=str(cfg["timeout"]))
@@ -276,7 +276,12 @@ def run_test(cfg):
         S.update(state="analyzing", msg="Menyusun laporan…")
         agg, hist = read_agg(d), read_hist(d)
         if not agg or agg["reqs"] == 0:
-            S.update(state="error", msg="Tidak ada request yang terkirim. Cek alamat dan koneksi target."); return
+            try:
+                tail = open(os.path.join(d, "locust.log"), errors="replace").read()[-2000:]
+            except Exception:
+                tail = ""
+            S.update(state="error", log=f"Kode keluar Locust: {p.returncode}\n{tail}",
+                     msg="Tidak ada request yang terkirim. Lihat log Locust di bawah."); return
         eps = [{"name": r["Name"], "reqs": num(r["Request Count"]), "fails": num(r["Failure Count"]), "avg": num(r["Average Response Time"]),
                 "p50": num(r["50%"]), "p95": num(r["95%"]), "p99": num(r["99%"]), "max": num(r["Max Response Time"]), "rps": num(r["Requests/s"])}
                for r in read_csv(os.path.join(d, "stats.csv")) if r.get("Name") != "Aggregated"]
@@ -390,7 +395,7 @@ def status():
     d, cfg, now = S["dir"], S["cfg"] or {}, time.time()
     return jsonify(state=S["state"], msg=S["msg"], elapsed=round(now - S["t0"]) if S["state"] == "running" else 0,
                    duration=cfg.get("duration", 0), agg=read_agg(d) if d else None, hist=read_hist(d)[-400:] if d else [],
-                   stop_reason=S["stop_reason"], verdict=S["verdict"], ai=S["ai_used"], gemini=bool(GEMINI_KEY),
+                   stop_reason=S["stop_reason"], verdict=S["verdict"], ai=S["ai_used"], gemini=bool(GEMINI_KEY), log=S.get("log", ""),
                    idle_left=max(0, round(IDLE_MIN * 60 - (now - S["last"]))), uptime_left=max(0, round(MAX_UPTIME_MIN * 60 - (now - START))),
                    max_users=MAX_USERS, max_seconds=MAX_SECONDS)
 
@@ -494,7 +499,7 @@ let h=`<h2>${title}${s.verdict?` — ${s.verdict}`:''}</h2><p class="mut">${s.st
 if(s.state!='error'){h+=`<div class="bar" aria-hidden="true"><i style="width:${pct}%"></i></div><div class="tiles"><div class="tile"><span class="mut">User aktif</span><b>${fx((s.hist[s.hist.length-1]||{}).users)}</b></div><div class="tile"><span class="mut">Request/detik</span><b>${fx(a.rps,1)}</b></div><div class="tile"><span class="mut">p95 (ms)</span><b>${fx(a.p95)}</b></div><div class="tile"><span class="mut">Gagal</span><b>${fx(a.fail_pct,2)}%</b></div></div>${chart(s.hist)}`}
 if(s.state=='running')h+='<div class="acts"><button id="stp">Hentikan tes</button></div>';
 if(s.state=='done')h+=`<div class="acts"><a href="/api/report"><button>Unduh laporan (.html)</button></a><a href="/api/zip"><button>Unduh data mentah (.zip)</button></a><button id="pv">Pratinjau laporan</button></div><p class="mut">${s.ai?'Laporan memuat analisis Gemini.':'Laporan memuat temuan otomatis berbasis aturan.'}</p><div id="pvbox"></div>`;
-st.innerHTML=h;const b=$('#stp');if(b)b.onclick=()=>api('/api/stop',{method:'POST'});const p=$('#pv');if(p)p.onclick=()=>{$('#pvbox').innerHTML='<iframe src="/api/preview" title="Pratinjau laporan"></iframe>'}}
+st.innerHTML=h;if(s.state=='error'&&s.log){const pr=document.createElement('pre');pr.style.cssText='white-space:pre-wrap;word-break:break-all;background:#eef3f4;padding:12px;border-radius:6px;font-size:12px;max-height:340px;overflow:auto';pr.textContent=s.log;st.appendChild(pr)}const b=$('#stp');if(b)b.onclick=()=>api('/api/stop',{method:'POST'});const p=$('#pv');if(p)p.onclick=()=>{$('#pvbox').innerHTML='<iframe src="/api/preview" title="Pratinjau laporan"></iframe>'}}
 async function tick(){render(await api('/api/status'))}
 let busyPrev=false;setInterval(async()=>{const s=await api('/api/status');if(!s.state)return;const same=s.state==last.state&&s.state=='done'&&!busyPrev;busyPrev=false;if(!same)render(s)},2000);tick();
 </script></html>"""

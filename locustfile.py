@@ -25,7 +25,9 @@ class WebUser(HttpUser):
         path = random.choice(PATHS)
         kw = {"data": BODY} if BODY and METHOD in ("POST", "PUT") else {}
         with self.client.request(METHOD, path, name=path, timeout=TIMEOUT, catch_response=True, **kw) as r:
-            if r.status_code >= 400:
+            if r.status_code == 0:
+                r.failure(f"Koneksi gagal: {str(getattr(r, 'error', ''))[:120]}")
+            elif r.status_code >= 400:
                 r.failure(f"HTTP {r.status_code}")
             else:
                 r.success()

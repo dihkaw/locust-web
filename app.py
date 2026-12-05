@@ -41,7 +41,7 @@ def read_csv(p):
 
 
 def read_agg(d):
-    for r in read_csv(os.path.join(d, "stats.csv")):
+    for r in read_csv(os.path.join(d, "stats_stats.csv")):
         if r.get("Name") == "Aggregated":
             n, f = num(r.get("Request Count")), num(r.get("Failure Count"))
             return {"reqs": n, "fails": f, "fail_pct": 100 * f / n if n else 0, "rps": num(r.get("Requests/s")),
@@ -51,7 +51,7 @@ def read_agg(d):
 
 
 def read_hist(d):
-    rows = [r for r in read_csv(os.path.join(d, "stats_history.csv")) if r.get("Name") == "Aggregated"]
+    rows = [r for r in read_csv(os.path.join(d, "stats_stats_history.csv")) if r.get("Name") == "Aggregated"]
     if not rows:
         return []
     t0 = num(rows[0]["Timestamp"])
@@ -284,7 +284,7 @@ def run_test(cfg):
                      msg="Tidak ada request yang terkirim. Lihat log Locust di bawah."); return
         eps = [{"name": r["Name"], "reqs": num(r["Request Count"]), "fails": num(r["Failure Count"]), "avg": num(r["Average Response Time"]),
                 "p50": num(r["50%"]), "p95": num(r["95%"]), "p99": num(r["99%"]), "max": num(r["Max Response Time"]), "rps": num(r["Requests/s"])}
-               for r in read_csv(os.path.join(d, "stats.csv")) if r.get("Name") != "Aggregated"]
+               for r in read_csv(os.path.join(d, "stats_stats.csv")) if r.get("Name") != "Aggregated"]
         fails = [{"method": r["Method"], "name": r["Name"], "error": r["Error"], "count": int(num(r["Occurrences"]))}
                  for r in read_csv(os.path.join(d, "stats_failures.csv"))]
         res = S["res"] or [{"cpu": 0, "mem": 0}]

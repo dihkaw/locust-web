@@ -11,7 +11,7 @@ os.makedirs(OUT, exist_ok=True)
 PORT = int(os.getenv("PORT") or 8080)
 PASSWORD = os.getenv("APP_PASSWORD") or ""
 GEMINI_KEY = os.getenv("GEMINI_API_KEY") or ""
-GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-2.5-flash"
+GEMINI_MODELS = [m for m in [os.getenv("GEMINI_MODEL"), "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash"] if m]
 IDLE_MIN = float(os.getenv("IDLE_MINUTES") or 15)
 MAX_UPTIME_MIN = float(os.getenv("MAX_UPTIME_MINUTES") or 320)
 MAX_USERS = int(os.getenv("MAX_USERS") or 2000)
@@ -132,8 +132,8 @@ def rule_recs(cfg, sm):
         sw.append(f"Caching belum efektif (Cache-Control: {cc or 'tidak ada'}). Aktifkan page cache/micro-cache (`proxy_cache`/`fastcgi_cache`), header cache untuk aset statis, dan Redis/Memcached untuk query berulang.")
     if not any(x in h for x in ("cf-ray", "x-cache", "via", "age")):
         sw.append("Tidak terdeteksi CDN. Pasang CDN (mis. Cloudflare) untuk aset statis dan halaman yang aman di-cache.")
-    if pre.get("ttfb_ms", 0) > 600:
-        sw.append(f"TTFB {pre['ttfb_ms']} ms bahkan tanpa beban: periksa index/query database dan profil kode aplikasi.")
+    if pre.get("ttfb_ms", 0) > 600 and a["p50"] > 600:
+        sw.append(f"Respons lambat bahkan tanpa beban (request pertama {pre['ttfb_ms']} ms, median saat tes {a['p50']:.0f} ms): periksa index/query database dan profil kode aplikasi.")
     if not fx:
         fx.append("Tidak ada masalah menonjol pada beban ini. Naikkan jumlah user bertahap untuk mencari batas sebenarnya.")
     sec = lambda t, xs: f"## {t}\n" + "\n".join(f"- {x}" for x in xs) + "\n\n" if xs else ""
@@ -154,11 +154,24 @@ def gemini(cfg, sm):
               "berurutan prioritas; Tes lanjutan yang disarankan.\nAturan: bedakan jelas 'Fakta dari data' dan 'Dugaan'. Jangan menebak stack "
               "yang tidak terdeteksi. Jika CPU generator tinggi, sebut bahwa hasil mungkin terbatasi generator. Setiap rekomendasi sertakan alasan "
               "berbasis angka.\n\nDATA:\n" + json.dumps(data, ensure_ascii=False))
-    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
-                      headers={"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"},
-                      json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.3}}, timeout=90)
-    r.raise_for_status()
-    return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+    errs = []
+    for model in GEMINI_MODELS:
+        try:
+            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                              headers={"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"},
+                              json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.3}}, timeout=120)
+            if r.status_code != 200:
+                errs.append(f"{model}: HTTP {r.status_code} {r.text[:180]}")
+                continue
+            j = r.json()
+            parts = j["candidates"][0]["content"]["parts"]
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            if text.strip():
+                return text
+            errs.append(f"{model}: respons kosong ({j['candidates'][0].get('finishReason')})")
+        except Exception as ex:
+            errs.append(f"{model}: {str(ex)[:180]}")
+    raise RuntimeError(" | ".join(errs))
 
 
 # ---------- laporan ----------
@@ -228,7 +241,8 @@ def report_html(cfg, sm, ai, rules):
     k = sm["knee"]
     kn = f"Puncak ±{k['peak_rps']:.0f} RPS tercapai di ±{k['users_at_peak']} user dari {k['max_users']} user." + (" Terindikasi jenuh." if k["saturated"] else " Belum terlihat titik jenuh.") if k else "Data belum cukup untuk mendeteksi titik jenuh."
     g = sm["gen"]
-    body = md(ai) if ai else "<p class=m>Narasi AI tidak aktif (tanpa GEMINI_API_KEY atau gagal dipanggil). Lihat temuan otomatis di bawah.</p>"
+    why = e(sm["ai_err"]) if sm.get("ai_err") else "GEMINI_API_KEY belum diisi."
+    body = md(ai) if ai else f"<p class=m>Narasi AI tidak tersedia. {why} Lihat temuan otomatis di bawah.</p>"
     cfgrows = "".join(f"<tr><td>{n}</td><td>{e(str(v))}</td></tr>" for n, v in [("Target", cfg["host"]), ("Jumlah user", cfg["users"]), ("Spawn rate", f"{cfg['spawn']}/dtk"), ("Durasi", f"{cfg['duration']} dtk"), ("Metode", cfg["method"]), ("Path", ", ".join(cfg["paths"])), ("Wait time", f"{cfg['wait_min']}–{cfg['wait_max']} dtk"), ("Spesifikasi server (input)", cfg.get("spec") or "-")])
     return f"""<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Laporan uji beban</title><style>{CSS}</style><div class="w">
 <h1>Laporan uji beban</h1><p class=m>{e(cfg['host'])} &middot; {sm['when']} &middot; <span class=badge style="background:{col}">{sm['verdict']}</span></p>
@@ -247,7 +261,7 @@ def run_test(cfg):
     try:
         d = os.path.join(OUT, datetime.now().strftime("%Y%m%d-%H%M%S"))
         os.makedirs(d)
-        S.update(dir=d, res=[], stop_reason=None, verdict=None, ai_used=False, log="", msg="Memeriksa target…")
+        S.update(dir=d, res=[], stop_reason=None, verdict=None, ai_used=False, ai_err="", log="", msg="Memeriksa target…")
         pre = preflight(cfg["host"], cfg["paths"][0], cfg["headers"])
         env = dict(os.environ, LT_PATHS=json.dumps(cfg["paths"]), LT_METHOD=cfg["method"], LT_WAIT_MIN=str(cfg["wait_min"]),
                    LT_WAIT_MAX=str(cfg["wait_max"]), LT_HEADERS=json.dumps(cfg["headers"]), LT_BODY=cfg["body"], LT_TIMEOUT=str(cfg["timeout"]))
@@ -299,6 +313,7 @@ def run_test(cfg):
                 ai = gemini(cfg, sm); S["ai_used"] = True
             except Exception as ex:
                 print("Gemini gagal:", ex, flush=True)
+                S["ai_err"] = sm["ai_err"] = str(ex)[:700]
         with open(os.path.join(d, "report.html"), "w", encoding="utf-8") as f:
             f.write(report_html(cfg, sm, ai, rule_recs(cfg, sm)))
         with zipfile.ZipFile(os.path.join(d, "hasil.zip"), "w", zipfile.ZIP_DEFLATED) as z:
@@ -395,7 +410,7 @@ def status():
     d, cfg, now = S["dir"], S["cfg"] or {}, time.time()
     return jsonify(state=S["state"], msg=S["msg"], elapsed=round(now - S["t0"]) if S["state"] == "running" else 0,
                    duration=cfg.get("duration", 0), agg=read_agg(d) if d else None, hist=read_hist(d)[-400:] if d else [],
-                   stop_reason=S["stop_reason"], verdict=S["verdict"], ai=S["ai_used"], gemini=bool(GEMINI_KEY),
+                   stop_reason=S["stop_reason"], verdict=S["verdict"], ai=S["ai_used"], gemini=bool(GEMINI_KEY), ai_err=S.get("ai_err", ""),
                    log=S.get("log", "") or (open(os.path.join(d, "locust.log"), errors="replace").read()[-1800:] if d and S["state"] == "running" and os.path.exists(os.path.join(d, "locust.log")) else ""),
                    idle_left=max(0, round(IDLE_MIN * 60 - (now - S["last"]))), uptime_left=max(0, round(MAX_UPTIME_MIN * 60 - (now - START))),
                    max_users=MAX_USERS, max_seconds=MAX_SECONDS)
@@ -499,7 +514,7 @@ const title={running:'Pengujian berjalan',analyzing:s.msg,done:'Tes selesai',err
 let h=`<h2>${title}${s.verdict?` — ${s.verdict}`:''}</h2><p class="mut">${s.state=='running'?`${s.elapsed} dari ${s.duration} detik`:s.msg}${s.stop_reason?' · '+s.stop_reason:''}</p>`;
 if(s.state!='error'){h+=`<div class="bar" aria-hidden="true"><i style="width:${pct}%"></i></div><div class="tiles"><div class="tile"><span class="mut">User aktif</span><b>${fx((s.hist[s.hist.length-1]||{}).users)}</b></div><div class="tile"><span class="mut">Request/detik</span><b>${fx(a.rps,1)}</b></div><div class="tile"><span class="mut">p95 (ms)</span><b>${fx(a.p95)}</b></div><div class="tile"><span class="mut">Gagal</span><b>${fx(a.fail_pct,2)}%</b></div></div>${chart(s.hist)}`}
 if(s.state=='running')h+='<div class="acts"><button id="stp">Hentikan tes</button></div>';
-if(s.state=='done')h+=`<div class="acts"><a href="/api/report"><button>Unduh laporan (.html)</button></a><a href="/api/zip"><button>Unduh data mentah (.zip)</button></a><button id="pv">Pratinjau laporan</button></div><p class="mut">${s.ai?'Laporan memuat analisis Gemini.':'Laporan memuat temuan otomatis berbasis aturan.'}</p><div id="pvbox"></div>`;
+if(s.state=='done')h+=`<div class="acts"><a href="/api/report"><button>Unduh laporan (.html)</button></a><a href="/api/zip"><button>Unduh data mentah (.zip)</button></a><button id="pv">Pratinjau laporan</button></div><p class="mut">${s.ai?'Laporan memuat analisis Gemini.':'Laporan memuat temuan otomatis berbasis aturan.'+(s.gemini&&s.ai_err?' Narasi Gemini gagal: '+s.ai_err.replace(/</g,'&lt;'):'')}</p><div id="pvbox"></div>`;
 st.innerHTML=h;if((s.state=='error'||s.state=='running')&&s.log){const pr=document.createElement('pre');pr.style.cssText='white-space:pre-wrap;word-break:break-all;background:#eef3f4;padding:12px;border-radius:6px;font-size:12px;max-height:340px;overflow:auto';pr.textContent=s.log;st.appendChild(pr)}const b=$('#stp');if(b)b.onclick=()=>api('/api/stop',{method:'POST'});const p=$('#pv');if(p)p.onclick=()=>{$('#pvbox').innerHTML='<iframe src="/api/preview" title="Pratinjau laporan"></iframe>'}}
 async function tick(){render(await api('/api/status'))}
 let busyPrev=false;setInterval(async()=>{const s=await api('/api/status');if(!s.state)return;const same=s.state==last.state&&s.state=='done'&&!busyPrev;busyPrev=false;if(!same)render(s)},2000);tick();
